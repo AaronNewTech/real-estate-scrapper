@@ -1,22 +1,42 @@
 import { Page } from 'playwright';
 
+/**
+ * retryAsync(fn, retries, delayMs)
+ *
+ * Lightweight retry helper used to make navigation and network operations
+ * more resilient to transient failures. It calls the provided async function
+ * and retries it up to `retries` times with an increasing backoff delay.
+ *
+ * Note: this function intentionally awaits inside a loop to keep attempts
+ * serial and deterministic. If your linter flags `no-await-in-loop` you can
+ * allow it for this file or add a targeted disable where appropriate.
+ */
 async function retryAsync<T>(
   fn: () => Promise<T>,
   retries = 2,
   delayMs = 1000,
 ): Promise<T> {
   let attempt = 0;
+  /* eslint-disable no-constant-condition */
   while (true) {
     try {
+      /* eslint-disable-next-line no-await-in-loop */
       return await fn();
     } catch (e) {
       if (attempt >= retries) throw e;
       attempt += 1;
+      /* eslint-disable-next-line no-await-in-loop */
       await new Promise((r) => setTimeout(r, delayMs * attempt));
     }
   }
 }
 
+/**
+ * Listing
+ *
+ * Minimal shape used by the scraper to represent a property listing. Numeric
+ * fields ending in `Num` are parsed/normalized values or null when absent.
+ */
 export type Listing = {
   entryNumber?: number;
   title?: string;
@@ -34,6 +54,13 @@ export type Listing = {
   sqftNum?: number | null;
 };
 
+/**
+ * scrapeListing(page, url)
+ *
+ * Scrapes a single Craigslist detail page to extract title, price, address and
+ * quick facts (beds/baths/sqft) when available. This is a forgiving extractor
+ * that returns undefined for missing fields rather than throwing.
+ */
 export async function scrapeListing(
   page: Page,
   url: string,
@@ -79,6 +106,14 @@ export async function scrapeListing(
   return { url, title, price, address, beds, baths, sqft };
 }
 
+/**
+ * scrape(page, url, ...)
+ *
+ * High-level scraper that detects Craigslist search pages and iterates
+ * result rows. It optionally visits detail pages to enrich results. The
+ * function applies basic filtering (price range and keyword matching) and
+ * returns an array of `Listing` objects.
+ */
 export async function scrape(
   page: Page,
   url: string,
@@ -97,6 +132,7 @@ export async function scrape(
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
 
+  // parsePriceToNumber: extract the first integer-like token from a string
   function parsePriceToNumber(p?: string): number | null {
     if (!p) return null;
     const m = p.match(/\d[\d,]*/);
@@ -104,6 +140,7 @@ export async function scrape(
     return Number(m[0].replace(/,/g, ''));
   }
 
+  // parseBeds: robustly extract bedroom counts, including multi-unit patterns
   function parseBeds(b?: string): number | null {
     if (!b) return null;
     const s = b.toLowerCase();
@@ -137,6 +174,7 @@ export async function scrape(
     return null;
   }
 
+  // parseBaths: extract integer/decimal baths
   function parseBaths(b?: string): number | null {
     if (!b) return null;
     const s = b.toLowerCase();
@@ -147,6 +185,7 @@ export async function scrape(
     return null;
   }
 
+  // parseSqft: extract square-foot numbers
   function parseSqft(s?: string): number | null {
     if (!s) return null;
     const str = s.toLowerCase();
@@ -157,6 +196,7 @@ export async function scrape(
     return null;
   }
 
+  // matchesCriteria: simple price + keyword (and negative keyword) filter
   function matchesCriteria(item: Listing): boolean {
     const priceNum = parsePriceToNumber(item.price);
     if (priceNum !== null) {
@@ -191,6 +231,7 @@ export async function scrape(
     const maxPages = Number(process.env.MAX_PAGES || '10');
     let pagesVisited = 0;
 
+    /* eslint-disable-next-line no-await-in-loop */
     while (
       nextPageUrl &&
       results.length < maxResults &&

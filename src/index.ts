@@ -3,6 +3,16 @@ import { chromium, type Page } from 'playwright';
 import { scrape, type Listing } from './scraper';
 import { writeFileSync } from 'fs';
 
+/**
+ * main()
+ *
+ * Entrypoint for the scraper CLI. Reads environment variables, launches a
+ * single Chromium instance (optionally routed through a proxy), and runs the
+ * search scraper for each configured URL. Results are written to per-host
+ * JSON and CSV files.
+ *
+ * Configuration is driven entirely by environment variables (see `.env`).
+ */
 async function main() {
   const urlsEnv = process.env.LISTING_URLS;
   const timeout = Number(process.env.SELECTOR_TIMEOUT_MS || '10000');
@@ -43,16 +53,24 @@ async function main() {
   const proxyPassword =
     process.env.PLAYWRIGHT_PROXY_PASSWORD || process.env.PROXY_PASSWORD || '';
 
+  // Decide whether the browser should ignore TLS certificate errors.
+  // For local debugging with an intercepting proxy (mitmproxy) it's common to
+  // either trust the proxy's CA in the OS or run the browser with
+  // ignoreHTTPSErrors enabled. The env var PLAYWRIGHT_IGNORE_HTTPS_ERRORS
+  // can override the automatic default.
   const ignoreHttpsEnv = process.env.PLAYWRIGHT_IGNORE_HTTPS_ERRORS;
   let ignoreHTTPSErrors = false;
   if (typeof ignoreHttpsEnv === 'string') {
     ignoreHTTPSErrors = ignoreHttpsEnv.toLowerCase() === 'true';
   } else if (proxyServer) {
+    // sensible default when a proxy is configured for local testing
     ignoreHTTPSErrors = true;
   }
 
   const launchOpts: any = { headless: true };
   if (proxyServer) {
+    // Configure Playwright to use the provided proxy server and optional
+    // credentials. We mask credentials when logging.
     launchOpts.proxy = { server: proxyServer };
     if (proxyUsername) launchOpts.proxy.username = proxyUsername;
     if (proxyPassword) launchOpts.proxy.password = proxyPassword;
@@ -63,6 +81,8 @@ async function main() {
   }
 
   if (ignoreHTTPSErrors) {
+    // When ignoring HTTPS errors, also pass the Chromium flag so the
+    // browser process accepts proxy-presented certificates for many hosts.
     launchOpts.args = Array.isArray(launchOpts.args) ? launchOpts.args : [];
     if (!launchOpts.args.includes('--ignore-certificate-errors')) {
       launchOpts.args.push('--ignore-certificate-errors');
@@ -71,9 +91,14 @@ async function main() {
   }
 
   const browser = await chromium.launch(launchOpts as any);
+  // Create a single context and reuse a single page for sequential scraping
+  // runs. Reusing a context/page keeps memory and resource usage lower.
   const context = await browser.newContext({ ignoreHTTPSErrors });
   const page = await context.newPage();
 
+  // Optionally block image requests to reduce TLS handshakes and speed up
+  // scraping. Useful when an intercepting proxy causes many image handshake
+  // failures or slowdowns. Enable with DISABLE_IMAGES=true in `.env`.
   const disableImages =
     (process.env.DISABLE_IMAGES || 'false').toLowerCase() === 'true';
   if (disableImages) {
@@ -89,6 +114,20 @@ async function main() {
     }
   }
 
+  /**
+   * runForUrl(page, url, ...)
+   *
+   * Runs the scraper for a single search/listing URL, writes the raw JSON
+   * results to `<host>-results.json` and a CSV export to `<host>-results.csv`.
+   * Errors are captured to a timestamped `error-*.json` file.
+   *
+   * @param page - Playwright page used for navigation and scraping (reused)
+   * @param url - The Craigslist search URL to scrape
+   * @param timeout - Selector / navigation timeout in milliseconds
+   * @param visitDetails - Whether to open each listing detail page
+   * @param maxResults - Max number of listings to collect for this URL
+   * @returns An object with the source URL and the primary JSON filename, or an error
+   */
   async function runForUrl(
     page: Page,
     url: string,
@@ -160,6 +199,11 @@ async function main() {
   }
 
   try {
+    // We intentionally run the URLs sequentially (await inside the loop)
+    // so the same browser context and page can be reused for each run.
+    // This reduces memory usage and avoids concurrent navigation issues
+    // against the same Playwright page instance.
+    /* eslint-disable-next-line no-await-in-loop */
     for (const u of urls) {
       await runForUrl(page, u, timeout, visitDetails, maxResults);
     }
